@@ -1,0 +1,6 @@
+venv/
+.env
+referrals.sqlite3
+chroma_store/
+__pycache__/
+*.pyc
