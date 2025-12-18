@@ -9,7 +9,7 @@ import chromadb
 
 import streamlit as st
 from openai import OpenAI
-
+from pdf_renderer import render_referral_pdf
 # ========= 設定 =========
 load_dotenv()
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
@@ -72,6 +72,8 @@ def summarize_for_index(emr_text: str, letter: str) -> dict:
 - 不明は null か空配列
 - 追加の推測はしない
 - 個人名/ID/住所などは出さない（出ていても伏せる）
+・入力された情報に「明示的に書かれていない事実・判断・経過」は一切追加しない
+・推測、一般論、医学的に妥当と思われる補足も禁止
 
 出力JSONのキー：
 diagnoses: string[]
@@ -87,7 +89,7 @@ one_liner: string      # 1行で何の紹介か
 {letter}
 """
     res = client.responses.create(
-        model="gpt-4.1-mini",
+        model="gpt-5.2",
         input=[{"role":"user","content":[{"type":"input_text","text":prompt}]}],
         max_output_tokens=400,
     )
@@ -245,6 +247,8 @@ if generate_btn:
 - 個人名や医療機関名は、入力にあるものだけ使う。無い場合は書かない。
 - 病状経過は、紹介に必要な部分だけを**簡潔に要約**する。
 - 1つの連続した紹介状テキストとして出力し、余計な説明文やJSONは出さない。
+・入力された情報に「明示的に書かれていない事実・判断・経過」は一切追加しない
+・推測、一般論、医学的に妥当と思われる補足も禁止
 
 # 体裁（おおよそでよい）
 - 冒頭に「紹介状（診療情報提供書）」と記載
@@ -284,7 +288,7 @@ if generate_btn:
 
         try:
             response = client.responses.create(
-                model="gpt-4.1-mini",
+                model="gpt-5.2",
                 input=[
                     {
                         "role": "user",
@@ -296,7 +300,7 @@ if generate_btn:
                         ],
                     }
                 ],
-                max_output_tokens=1200,
+                max_output_tokens=2500,
             )
 
             letter = response.output[0].content[0].text.strip()
@@ -305,6 +309,40 @@ if generate_btn:
             st.error(f"LLM呼び出しでエラーが発生しました: {e}")
             st.stop()
 
+def generate_pdf_body_json(emr_text, purpose):
+    prompt = f"""
+以下の情報から、診療情報提供書PDFに差し込む本文をJSONで作成してください。
+
+# 厳守
+- JSONのみ出力
+- 推測禁止。不明は空文字
+- 簡潔・箇条書き可
+
+# 出力スキーマ
+{{
+  "dx": "",
+  "purpose": "",
+  "pmh_fh": "",
+  "course": "",
+  "rx": "",
+  "remarks": ""
+}}
+
+[紹介目的]
+{purpose}
+
+[電子カルテ]
+{emr_text}
+"""
+    res = client.responses.create(
+        model="gpt-5.2",
+        input=[{"role": "user", "content": [{"type": "input_text", "text": prompt}]}],
+      
+        max_output_tokens=2500,
+    )
+    raw = res.output[0].content[0].text.strip()
+    return json.loads(raw)
+
 if "latest_letter" in st.session_state:
     st.subheader("生成された紹介状")
     st.text_area(
@@ -312,6 +350,47 @@ if "latest_letter" in st.session_state:
         st.session_state["latest_letter"],
         height=400
     )
+if "latest_letter" in st.session_state:
+    if st.button("この内容をPDF書式で出力"):
+        with st.spinner("PDF用に構造化中…"):
+            body_json = generate_pdf_body_json(emr_text, purpose)
+
+        pdf_data = {
+            "to": {
+                "hospital": to_hospital,
+                "dept": to_department,
+                "doctor": to_doctor
+            },
+            "sender": {
+                "hospital": "本島総合病院",
+                "addr": "〒373-0033 群馬県太田市西本町３−８",
+                "tel": "0276-22-7131",
+                "doctor": "宮 芳紀"
+            },
+            "date": datetime.now().strftime("%Y年%m月%d日"),
+            "patient": {
+                "name": patient_name,
+                "sex": "",
+                "dob": "",
+                "age": "",
+                "addr": "",
+                "tel_home": "",
+                "tel_mobile": "",
+                "job": ""
+            },
+            "body": body_json
+        }
+
+        out_path = "referral_structured.pdf"
+        render_referral_pdf(out_path, pdf_data)
+
+        with open(out_path, "rb") as f:
+            st.download_button(
+                "PDFをダウンロード",
+                f,
+                file_name="診療情報提供書.pdf",
+                mime="application/pdf"
+            )
 if "latest_letter" in st.session_state:
     if st.button("この紹介状をDBに保存"):
         rid, summary = save_referral(
