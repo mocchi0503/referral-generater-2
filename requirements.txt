@@ -3,3 +3,4 @@ openai
 python-dotenv
 chromadb
 reportlab
+psycopg2-binary
